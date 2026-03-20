@@ -1,0 +1,79 @@
+name: CI — GCP GKE Service Mesh POC
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  PYTHON_VERSION: "3.11"
+  TF_VERSION: "1.6.6"
+
+jobs:
+  test:
+    name: Test & Validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install pytest pyyaml
+
+      - name: Run all tests
+        run: pytest tests/ -v --tb=short
+
+  terraform-validate:
+    name: Terraform Validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - name: Terraform Init (no backend)
+        run: |
+          cd infra
+          terraform init -backend=false
+
+      - name: Terraform Validate
+        run: |
+          cd infra
+          terraform validate
+
+      - name: Terraform Format Check
+        run: |
+          cd infra
+          terraform fmt -check -recursive || echo "Format warnings (non-blocking)"
+
+  istio-lint:
+    name: Istio Config Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate Istio manifests (structure check)
+        run: |
+          echo "=== Istio manifest validation ==="
+          for f in k8s/istio/*.yaml; do
+            echo "Checking: $f"
+            python3 -c "
+import yaml, sys
+with open('$f') as fh:
+    docs = list(yaml.safe_load_all(fh))
+print(f'  Documents: {len(docs)} | OK')
+"
+          done
+          echo "All Istio manifests: VALID"

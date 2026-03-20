@@ -1,0 +1,163 @@
+# Harness CD Pipeline — Canary Deployment for KBC Platform Service
+# Demonstrates: progressive delivery, automated rollback, Dynatrace SLO gate
+
+pipeline:
+  name: kbc-platform-api-canary-deploy
+  identifier: kbc_platform_api_canary
+  description: "Canary deployment pipeline with Dynatrace SLO validation gate"
+  projectIdentifier: kbc_sheffield
+  orgIdentifier: kbc_technologies
+  tags:
+    team: platform-engineering
+    env: production
+
+  stages:
+    # Stage 1: Deploy canary (10%)
+    - stage:
+        name: Deploy Canary 10%
+        identifier: deploy_canary_10
+        type: Deployment
+        spec:
+          serviceConfig:
+            serviceRef: platform-api
+            serviceDefinition:
+              type: Kubernetes
+              spec:
+                manifests:
+                  - manifest:
+                      identifier: k8s-manifests
+                      type: K8sManifest
+                      spec:
+                        store:
+                          type: Github
+                          spec:
+                            connectorRef: kbc-github
+                            gitFetchType: Branch
+                            branch: main
+                            paths:
+                              - k8s/istio/virtual_service.yaml
+                              - k8s/istio/destination_rule.yaml
+
+          infrastructure:
+            environmentRef: production-gke
+            infrastructureDefinition:
+              type: KubernetesDirect
+              spec:
+                connectorRef: kbc-gke-connector
+                namespace: kbc-platform
+
+          execution:
+            steps:
+              - step:
+                  name: Canary Deployment
+                  identifier: canary_deployment
+                  type: K8sCanaryDeploy
+                  spec:
+                    instanceSelection:
+                      type: Count
+                      spec:
+                        count: 1
+                    skipDryRun: false
+
+              - step:
+                  name: Wait - Canary Bake Time
+                  identifier: canary_bake
+                  type: Wait
+                  spec:
+                    duration: 5m
+
+              # Dynatrace SLO validation gate
+              - step:
+                  name: Dynatrace SLO Gate
+                  identifier: dynatrace_slo_gate
+                  type: Verify
+                  spec:
+                    type: Dynatrace
+                    spec:
+                      connectorRef: kbc-dynatrace-connector
+                      duration: 10m
+                      sensitivity: HIGH
+                    failureStrategies:
+                      - onFailure:
+                          errors:
+                            - Verification
+                          action:
+                            type: StageRollback
+
+    # Stage 2: Progressive traffic shift (50%)
+    - stage:
+        name: Deploy Canary 50%
+        identifier: deploy_canary_50
+        type: Deployment
+        spec:
+          execution:
+            steps:
+              - step:
+                  name: Update Traffic Split to 50%
+                  identifier: traffic_50
+                  type: ShellScript
+                  spec:
+                    shell: Bash
+                    onDelegate: true
+                    source:
+                      type: Inline
+                      spec:
+                        script: |
+                          kubectl patch virtualservice platform-api-vs \
+                            -n kbc-platform \
+                            --type=json \
+                            -p='[{"op":"replace","path":"/spec/http/1/route/1/weight","value":50},
+                                 {"op":"replace","path":"/spec/http/1/route/0/weight","value":50}]'
+                          echo "Traffic split: 50% stable / 50% canary"
+
+              - step:
+                  name: Dynatrace SLO Gate 50%
+                  identifier: dynatrace_slo_gate_50
+                  type: Verify
+                  spec:
+                    type: Dynatrace
+                    spec:
+                      connectorRef: kbc-dynatrace-connector
+                      duration: 10m
+                      sensitivity: HIGH
+
+    # Stage 3: Full rollout (100%)
+    - stage:
+        name: Full Rollout 100%
+        identifier: full_rollout
+        type: Deployment
+        spec:
+          execution:
+            steps:
+              - step:
+                  name: Promote Canary to Stable
+                  identifier: promote_canary
+                  type: K8sCanaryDelete
+                  spec:
+                    skipDryRun: false
+
+              - step:
+                  name: Update Image Tag in Stable
+                  identifier: update_stable
+                  type: K8sRollingDeploy
+                  spec:
+                    skipDryRun: false
+
+              - step:
+                  name: Final Dynatrace Verification
+                  identifier: final_verification
+                  type: Verify
+                  spec:
+                    type: Dynatrace
+                    spec:
+                      connectorRef: kbc-dynatrace-connector
+                      duration: 15m
+                      sensitivity: MEDIUM
+
+  rollbackSteps:
+    - step:
+        name: Emergency Rollback
+        identifier: emergency_rollback
+        type: K8sCanaryDelete
+        spec:
+          skipDryRun: false

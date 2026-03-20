@@ -1,0 +1,56 @@
+---
+# DestinationRule — Circuit breaking and load balancing for platform API
+apiVersion: networking.istio.io/v1beta1
+kind: DestinationRule
+metadata:
+  name: platform-api-dr
+  namespace: kbc-platform
+spec:
+  host: platform-api
+  trafficPolicy:
+    connectionPool:
+      tcp:
+        maxConnections: 100
+        connectTimeout: 5s
+      http:
+        h2UpgradePolicy: UPGRADE
+        http1MaxPendingRequests: 100
+        http2MaxRequests: 1000
+
+    # Circuit breaker — SRE reliability pattern
+    outlierDetection:
+      consecutive5xxErrors: 5
+      interval: 30s
+      baseEjectionTime: 30s
+      maxEjectionPercent: 50
+      minHealthPercent: 50
+
+    # Load balancing
+    loadBalancer:
+      consistentHash:
+        httpHeaderName: x-user-id
+
+    # mTLS enforcement at destination
+    tls:
+      mode: ISTIO_MUTUAL
+
+  subsets:
+    - name: stable
+      labels:
+        version: stable
+      trafficPolicy:
+        connectionPool:
+          http:
+            http1MaxPendingRequests: 200
+
+    - name: canary
+      labels:
+        version: canary
+      trafficPolicy:
+        connectionPool:
+          http:
+            http1MaxPendingRequests: 50
+        outlierDetection:
+          consecutive5xxErrors: 3
+          interval: 10s
+          baseEjectionTime: 60s

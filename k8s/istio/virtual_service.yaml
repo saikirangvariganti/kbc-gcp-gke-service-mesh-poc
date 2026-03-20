@@ -1,0 +1,84 @@
+---
+# VirtualService — Traffic management for KBC platform API service
+# Implements canary routing: 90% stable / 10% canary
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: platform-api-vs
+  namespace: kbc-platform
+spec:
+  hosts:
+    - platform-api.kbc-platform.svc.cluster.local
+    - api.kbc.internal
+  gateways:
+    - kbc-platform/platform-gateway
+    - mesh
+  http:
+    # Canary deployment routing
+    - name: canary-traffic
+      match:
+        - headers:
+            x-canary:
+              exact: "true"
+      route:
+        - destination:
+            host: platform-api
+            subset: canary
+          weight: 100
+
+    # Production traffic — weighted split
+    - name: production-traffic
+      route:
+        - destination:
+            host: platform-api
+            subset: stable
+          weight: 90
+        - destination:
+            host: platform-api
+            subset: canary
+          weight: 10
+
+      # SLO-relevant timeout
+      timeout: 30s
+
+      # Retry policy
+      retries:
+        attempts: 3
+        perTryTimeout: 10s
+        retryOn: "5xx,reset,connect-failure,retriable-4xx"
+
+      # Fault injection for chaos engineering (disabled in production)
+      # fault:
+      #   delay:
+      #     percentage:
+      #       value: 0.1
+      #     fixedDelay: 5s
+---
+# Gateway — Istio Ingress Gateway for external traffic
+apiVersion: networking.istio.io/v1beta1
+kind: Gateway
+metadata:
+  name: platform-gateway
+  namespace: kbc-platform
+spec:
+  selector:
+    istio: ingressgateway
+  servers:
+    - port:
+        number: 443
+        name: https
+        protocol: HTTPS
+      tls:
+        mode: SIMPLE
+        credentialName: platform-tls-cert
+      hosts:
+        - "api.kbc.internal"
+        - "*.kbc.internal"
+    - port:
+        number: 80
+        name: http
+        protocol: HTTP
+      hosts:
+        - "api.kbc.internal"
+      tls:
+        httpsRedirect: true

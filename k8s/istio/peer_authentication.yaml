@@ -1,0 +1,52 @@
+---
+# PeerAuthentication — Strict mTLS for the entire KBC platform mesh
+# Ensures all service-to-service communication is mutually authenticated
+apiVersion: security.istio.io/v1beta1
+kind: PeerAuthentication
+metadata:
+  name: default-strict-mtls
+  namespace: istio-system
+spec:
+  mtls:
+    mode: STRICT
+---
+# AuthorizationPolicy — default deny-all, then allow by service
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: default-deny-all
+  namespace: kbc-platform
+spec:
+  {}  # Empty spec = deny all
+---
+# AuthorizationPolicy — allow API Gateway to reach platform services
+apiVersion: security.istio.io/v1beta1
+kind: AuthorizationPolicy
+metadata:
+  name: allow-api-gateway
+  namespace: kbc-platform
+spec:
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals:
+              - "cluster.local/ns/apigee/sa/apigee-gateway"
+      to:
+        - operation:
+            methods: ["GET", "POST", "PUT", "DELETE", "PATCH"]
+---
+# RequestAuthentication — JWT validation via Google IAP
+apiVersion: security.istio.io/v1beta1
+kind: RequestAuthentication
+metadata:
+  name: google-iap-jwt
+  namespace: kbc-platform
+spec:
+  selector:
+    matchLabels:
+      app: platform-api
+  jwtRules:
+    - issuer: "https://cloud.google.com/iap"
+      jwksUri: "https://www.gstatic.com/iap/verify/public_key-jwk"
+      forwardOriginalToken: true
